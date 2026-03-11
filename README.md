@@ -1,94 +1,125 @@
-# Capital Bikeshare Demand Forecast (ARIMA & ARIMAX)
+# Capital Bikeshare Forecasting
 
-Time series forecasting of daily bike rentals for **Capital Bikeshare** (2011–2012) using R.  
-Compares a baseline ARIMA model with an ARIMAX model that adds **weather data** (temperature, humidity, windspeed) to improve accuracy.
+This repository started as a data science project focused on forecasting daily Capital Bikeshare demand with ARIMA and ARIMAX in R. It now also includes a first-pass data engineering scaffold so the modelling work can run as a staged, reproducible pipeline instead of living only inside a single R Markdown report.
 
-**Full write-up & plots:** `bikeshare_projection_report.html` (RMarkdown HTML report)
+The original analysis is still available in `bikeshare_projection.Rmd` and the rendered report in `bikeshare_projection.html`. The new pipeline is designed to make ingestion, validation, transformation, feature generation, modelling, and artifact publication explicit.
 
----
+## What Changed
 
-## Quick Results
-- **+~10% accuracy** with ARIMAX vs ARIMA on a **holdout (H2 2012)** period (RMSE, MAPE).  
-- **30-day projection beyond 2012-12-31** using ARIMA (with 95% CIs).  
-  - ARIMAX needs future weather inputs; ARIMA was used for an xreg-free projection.
+The repo now has a lightweight engineering layer built around `targets`:
 
----
+- `raw -> validation -> staging -> marts -> forecasting artifacts`
+- automated data quality checks before modelling
+- persisted outputs for cleaned data, model features, accuracy tables, and forecasts
+- a repeatable pipeline entrypoint in `run_pipeline.R`
 
-## Project Overview
-**Goals**
-1) Forecast short-term bikeshare demand.  
-2) Quantify how much **external factors (weather)** improve forecast accuracy.
+This keeps the forecasting logic close to the original project while making the workflow more transparent and maintainable.
 
-**Dataset**
-- 731 daily observations from the UCI Bike Sharing Dataset (2011–2012)
-- Features: total rentals (`cnt`), weather, and calendar variables
+## Pipeline Layout
 
-**Key Question**  
-> Does including weather data make forecasts more accurate — and by how much?
+```text
+R/
+  pipeline_config.R   # paths and pipeline parameters
+  io.R                # data ingest and staging helpers
+  validation.R        # data quality checks and validation report writer
+  features.R          # model-ready feature construction and holdout split
+  modeling.R          # ARIMA / ARIMAX training and forecasting
+  publish.R           # forecast plot generation
+_targets.R            # pipeline DAG definition
+run_pipeline.R        # simple pipeline entrypoint
 
----
+data/staging/         # cleaned staged outputs
 
-## Methods
-- **EDA & Decomposition:** Upward trend, weekly seasonality, winter dips. Stationarity checked via ACF/PACF; differencing applied.  
-- **Models Compared:**  
-  - **ARIMA(1,1,1)(1,0,2)[7]** — baseline (no exogenous inputs)  
-  - **ARIMAX** — ARIMA with exogenous regressors: `temp_c`, `hum`, `windspeed`  
-- **Implementation:** `modeltime` + `parsnip` (`auto_arima()` for selection); ARIMAX uses `xregs`.
+data/marts/           # model-ready outputs
 
----
+artifacts/validation/ # validation and holdout accuracy tables
+artifacts/forecasts/  # forecast tables and plots
 
-## Results
-
-### Out-of-Sample Comparison (H2 2012 Holdout)
-ARIMAX tracks unseen data more closely than ARIMA and reduces error.
-
-![ARIMA vs ARIMAX Holdout Forecast](holdout_arima_vs_arimax.png)
-
-- **Fit quality (in-sample AIC/σ², for reference):**  
-  - ARIMA — AIC: 12,041.75; σ²: 844k  
-  - ARIMAX — AIC: 11,791.54; σ²: 598k
-
-**Coefficient intuition:** Warmer days mean an increase in rentals; higher humidity/wind mean fewer rentals.
-
-### 30-Day Projection (Beyond 2012-12-31)
-Refit **ARIMA** on full history and project 30 days with **95% confidence intervals**.
-
-![30-Day ARIMA Projection with 95% CIs](future_30d_projection.png)
-
-> **Why ARIMA for the future?**  
-> ARIMAX requires future values of exogenous variables (weather). Without a weather forecast, an ARIMAX projection would be ill-posed. ARIMA gives a defensible baseline projection that preserves trend and weekly seasonality.
-
----
-
-## Repository Structure
-```
-/data
-bikeshare_projection.Rmd              # full analysis
-bikeshare_projection_report.html      # rendered report
-holdout_arima_vs_arimax.png           # holdout comparison
-future_30d_projection.png             # 30-day projection
+bikeshare_projection.Rmd
+bikeshare_projection.html
 ```
 
----
+## Data Engineering Focus
 
-## Reproduce Locally
+The new pipeline adds engineering concerns that were previously implicit in the report:
+
+- schema and business-rule validation for the daily dataset
+- separation of raw input from cleaned and model-ready outputs
+- reproducible holdout evaluation using a named pipeline stage
+- explicit output artifacts for downstream use or review
+
+The validation layer currently checks:
+
+- required columns
+- non-empty input
+- missing key fields
+- duplicate dates
+- `casual + registered == cnt`
+- humidity bounds
+- zero-humidity rows as a warning rather than a hard failure
+
+That last rule is intentional because the current dataset appears to contain zero humidity observations, which should be surfaced for review without blocking the pipeline.
+
+## Run The Pipeline
+
+Install the required R packages first:
+
 ```r
-install.packages(c("tidyverse","timetk","modeltime",
-                   "forecast","parsnip","lubridate","rsample"))
+install.packages(c(
+  "targets", "readr", "dplyr", "tibble", "ggplot2",
+  "forecast", "rsample", "timetk"
+))
 ```
-1. Open the project in R/RStudio.  
-2. Knit `bikeshare_projection.Rmd` to generate `bikeshare_projection_report.html`.  
-3. Plots are saved to the repo root as PNGs during knitting.
 
-> To generate an ARIMAX future forecast, pass future `temp_c`, `hum`, and `windspeed` as `xregs` (e.g., from a weather API or scenario table).
+Then run:
 
----
+```r
+source("run_pipeline.R")
+```
 
-## Takeaways
-- Weather explains a meaningful share of day-to-day demand variability.  
-- ARIMAX improves accuracy on unseen data; use it when **future exogenous inputs** are available.  
-- Even modest error reductions can materially improve rebalancing, staffing, and maintenance planning.
+Or directly:
 
----
+```r
+targets::tar_make()
+```
 
-**Author:** Daniel Wilkinson
+Expected outputs:
+
+- `data/staging/day_staged.csv`
+- `data/marts/daily_model_features.csv`
+- `artifacts/validation/day_validation_report.csv`
+- `artifacts/validation/holdout_accuracy.csv`
+- `artifacts/forecasts/holdout_forecast.csv`
+- `artifacts/forecasts/future_30d_forecast.csv`
+- `artifacts/forecasts/holdout_arima_vs_arimax.png`
+- `artifacts/forecasts/future_30d_projection.png`
+
+## Relationship To The Original Report
+
+The report in `bikeshare_projection.Rmd` is still the main narrative analysis. The new pipeline does not remove that work. Instead, it gives you a cleaner answer to the question, "How would this look if it were built like a small data product instead of a single analysis notebook?"
+
+This refactor has been completed. `bikeshare_projection.Rmd` now reads all staged data, mart features, and forecast artifacts from the pipeline outputs rather than repeating ingestion and modelling inline.
+
+
+## Current Scope
+
+This is intentionally a small, local-first engineering scaffold. It does not yet add:
+
+- orchestration beyond local `targets` execution
+- data warehouse storage such as DuckDB or Parquet
+- CI checks in GitHub Actions
+
+Those are the next logical steps if you want to push the repo further toward production-style data engineering.
+
+## Original Modelling Summary
+
+The original project compares:
+
+- ARIMA as a baseline demand forecast
+- ARIMAX with `temp_c`, `hum`, and `windspeed` as exogenous regressors
+
+The key modelling conclusion remains the same: ARIMAX improves holdout accuracy when future exogenous inputs are available, while ARIMA remains the defensible option for future projections when weather inputs are unknown.
+
+## Author
+
+Daniel Wilkinson
